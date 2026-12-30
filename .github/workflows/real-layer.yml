@@ -1,0 +1,111 @@
+name: gln-real-layer
+
+# Real-data milestone: one cumulative layer of MIT's pinned export, checked
+# with real con-leche and con-ron (Lean v4.37.0-rc2). No synthetic fixture,
+# no fake checker. Fail-closed without a shared Postgres DSN and self-hosted
+# runners with /mnt/gln-export storage and the checker binaries on PATH.
+
+on:
+  workflow_dispatch:
+    inputs:
+      layer:
+        description: Cumulative layer prefix to check
+        required: true
+        type: choice
+        options: [core, mathlib, results, full]
+        default: core
+      node:
+        description: Runner name claiming this layer's range
+        required: true
+        default: r0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gln-real-layer
+  cancel-in-progress: false
+
+env:
+  XLEAN_HOME: ${{ github.workspace }}/lemon-x-files
+  DB_DSN: ${{ vars.GLN_SHARED_DB_DSN }}
+  GOAL_SHA: ${{ github.sha }}
+  WORK: /mnt/gln-export
+
+jobs:
+  check-layer:
+    if: vars.GLN_SHARED_DB_DSN != ''
+    runs-on: self-hosted
+    timeout-minutes: 600
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gibsunas/lemon-x-files
+          ref: feat/x-lean-node
+          path: lemon-x-files
+      - run: pip install "psycopg[binary]" zstandard
+
+      - name: Verify upstream hashes, index layers, build frame cache and plan
+        run: |
+          python3 scripts/prepare.py \
+            --db "$DB_DSN" --work "$WORK" \
+            --plan-id "layer-${{ inputs.layer }}-${{ github.run_id }}" \
+            --nodes "${{ inputs.node }}" \
+            --goal-sha "$(shasum -a 256 goal.json | cut -d' ' -f1)"
+
+      - name: Pre-index only this node's byte ranges and prefetch them
+        run: |
+          PLAN="layer-${{ inputs.layer }}-${{ github.run_id }}"
+          python3 lemon-x-files/packages/x-lean/coordinator.py \
+            --db "$DB_DSN" download-plan --plan-id "$PLAN" \
+            --node "${{ inputs.node }}" --out download.json
+          python3 lemon-x-files/packages/x-lean/prefetch.py \
+            --db "$DB_DSN" --plan-id "$PLAN" --node "${{ inputs.node }}" \
+            --source "$WORK/chunks/frames.zst" \
+            --work "$WORK/prefetched" \
+            --plan download.json --manifest "$WORK/chunks.json"
+
+      - name: Check this layer with real con-leche and con-ron
+        run: |
+          PLAN="layer-${{ inputs.layer }}-${{ github.run_id }}"
+          XLEAN=lemon-x-files/packages/x-lean
+          python3 - <<PY
+          import json, subprocess, sys
+          sys.path.insert(0, "$XLEAN")
+          import coordinator, db, mirror_store
+          plan = "$PLAN"
+          node = "${{ inputs.node }}"
+          layer = "${{ inputs.layer }}"
+          man = json.loads(open("$WORK/chunks.json").read())
+          chosen = [c for c in man["chunks"] if c.get("layer") == layer]
+          if len(chosen) != 1:
+              raise SystemExit("expected one chunk for layer %s, got %d" % (layer, len(chosen)))
+          desc = chosen[0]
+          con = db.connect("$DB_DSN")
+          packet = coordinator.next_task(con, plan, node)
+          if packet is None:
+              raise SystemExit("no claimed range for %s" % node)
+          if desc["chunk_id"] not in {u["unit_id"] for u in packet["units"]}:
+              raise SystemExit("layer %s chunk not assigned to %s" % (layer, node))
+          path = "packet.json"
+          open(path, "w").write(json.dumps(packet))
+          con.close()
+          cmd = ("%s $XLEAN/checker_executor.py --manifest $WORK/chunks.json "
+                 "--checkers con-leche,con-ron" % sys.executable)
+          proc = subprocess.run(
+              [sys.executable, "$XLEAN/runner.py", "--db", "$DB_DSN", "run",
+               "--packet", path, "--executor", cmd, "--cas-dir", "$WORK/cas"],
+              text=True, capture_output=True)
+          if proc.returncode != 0:
+              raise SystemExit(proc.stdout + proc.stderr)
+          con = db.connect("$DB_DSN")
+          rep = coordinator.report(con, plan)
+          leche = mirror_store.coverage_union(con, "con-leche")
+          ron = mirror_store.coverage_union(con, "con-ron")
+          con.close()
+          print(json.dumps({"layer": layer, "chunk": desc["chunk_id"],
+                            "lines": desc["lines"], "report": rep,
+                            "con_leche_covered": leche, "con_ron_covered": ron}, indent=2))
+          assert rep["wasted_work"] == 0
+          PY

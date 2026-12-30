@@ -63,12 +63,16 @@ def main():
     p.add_argument("--goal-sha", default=None)
     p.add_argument("--synthetic", action="store_true",
                    help="dev-only: generate a small fixture instead of the upstream export")
+    p.add_argument("--no-layers", action="store_true",
+                   help="use fixed line slicing instead of cumulative layer prefixes")
+    p.add_argument("--names", help="optional names-Results.txt for exact target-layer detection")
     args = p.parse_args()
 
     goal = json.loads(pathlib.Path(args.goal).read_text())
     goal_sha = args.goal_sha or sha256_file(args.goal)
     work = pathlib.Path(args.work)
     work.mkdir(parents=True, exist_ok=True)
+    boundaries = layer_names = layer_index = None
     if args.synthetic:
         raw = work / "Results-solution.ndjson"
         if not raw.is_file():
@@ -78,20 +82,34 @@ def main():
         goal["solution_export"]["uncompressed_sha256"] = sha256_file(raw)
         cfg = dict(goal["checkers"], max_lines=40, base_lines=10, batch_lines=30)
     else:
-        # Default: real pinned upstream export, both sha256s verified.
+        # Default: real pinned upstream export, both sha256s verified, sliced by layer.
         raw = ensure_export(goal, work)
         cfg = goal["checkers"]
+        if not args.no_layers:
+            targets = (set(pathlib.Path(args.names).read_text().split())
+                       if args.names else None)
+            layer_index = chunker.index_layers(raw, target_names=targets)
+            unique = []
+            for layer in layer_index["layers"]:
+                if not unique or layer["end_line"] != unique[-1]["end_line"]:
+                    unique.append(layer)
+            boundaries = [l["end_line"] for l in unique]
+            layer_names = [l["layer"] for l in unique]
+            (work / "layers.json").write_text(json.dumps(layer_index, indent=2) + "\n")
     man = chunker.build_chunks(
         raw, work / "chunks",
         max_lines=args.max_lines or cfg["max_lines"],
         base_lines=args.base_lines or cfg["base_lines"],
         batch_lines=args.batch_lines or cfg["batch_lines"],
         checker="con-ron", toolchain=cfg["toolchain"],
+        boundaries=boundaries, layer_names=layer_names,
     )
     chunker.verify_chunks(man)
     chunker.write_manifest(man, work / "chunks.json")
     (work / "chunk_units.json").write_text(json.dumps(chunker.chunk_units(man), indent=2))
-    by_chunk = {c["batch_frame"]: c["chunk_id"] for c in man["chunks"]}
+    by_chunk = {c["batch_frame"]: c["chunk_id"] for c in man["chunks"] if c.get("batch_frame")}
+    if boundaries is not None:
+        by_chunk["base"] = "chunk_base"
     index_rows = []
     for e in man["frames"]["entries"]:
         index_rows.append(dict(e, chunk_id=by_chunk.get(e["key"]),
@@ -105,6 +123,7 @@ def main():
     finally:
         con.close()
     print(json.dumps({"goal_sha": goal_sha, "upstream": not args.synthetic,
+                      "layers": layer_index,
                       "chunks": len(man["chunks"]),
                       "lines_per_chunk": [c["lines"] for c in man["chunks"]],
                       "frames": man["frames"], "plan": out}, indent=2))
