@@ -52,7 +52,7 @@ jobs:
             --db "$DB_DSN" --work "$WORK" \
             --plan-id "layer-${{ inputs.layer }}-${{ github.run_id }}" \
             --nodes "${{ inputs.node }}" \
-            --goal-sha "$(shasum -a 256 goal.json | cut -d' ' -f1)"
+            --goal-sha "$(sha256sum goal.json | cut -d' ' -f1)"
 
       - name: Pre-index only this node's byte ranges and prefetch them
         run: |

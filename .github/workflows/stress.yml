@@ -165,7 +165,7 @@ jobs:
           python3 scripts/prepare.py --db "$DB_DSN" --work /mnt/gln-export \
             --plan-id "gln-${{ github.run_id }}" \
             --nodes '${{ inputs.node_matrix }}' \
-            --goal-sha "$(shasum -a 256 goal.json | cut -d' ' -f1)"
+            --goal-sha "$(sha256sum goal.json | cut -d' ' -f1)"
       - uses: actions/upload-artifact@v4
         with:
           name: chunks-manifest
