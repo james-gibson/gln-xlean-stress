@@ -1,0 +1,236 @@
+name: gln-xlean-stress
+
+# Goal-shared, trust-separated stress test: x-lean coordinates disjoint chunk
+# ranges across 5 or 10 runners; con-leche and con-ron (Lean v4.37.0-rc2) do
+# the independent kernel checks. No completed work is ever recomputed.
+#
+# Two modes:
+#   dry_run=true  : synthetic export on ubuntu-latest with a per-job `services: db`
+#   dry_run=false : pinned gln export on self-hosted runners with shared storage
+#                   and a shared Postgres DSN (GitHub service containers are per-job,
+#                   so a shared DB across jobs must be an external service).
+
+on:
+  workflow_dispatch:
+    inputs:
+      node_matrix:
+        description: JSON array of runner names (5 or 10 entries)
+        required: true
+        default: '["r0","r1","r2","r3","r4"]'
+      dry_run:
+        description: Use synthetic fixture instead of the 99.7 GB gln export
+        type: boolean
+        default: true
+      crash_inject:
+        description: Inject a crash at after_spill on the last runner
+        type: boolean
+        default: true
+      db_dsn:
+        description: Shared Postgres DSN (required when dry_run=false)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gln-xlean-stress
+  cancel-in-progress: false
+
+env:
+  XLEAN_HOME: ${{ github.workspace }}/../lemon-x-files
+  DB_DSN: ${{ inputs.db_dsn || 'postgresql://xlean:xlean@localhost:5432/xlean' }}
+  GOAL_SHA: ${{ github.sha }}
+
+jobs:
+  preview:
+    if: inputs.dry_run
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      db:
+        image: postgres:16
+        env:
+          POSTGRES_USER: xlean
+          POSTGRES_PASSWORD: xlean
+          POSTGRES_DB: xlean
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U xlean"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gibsunas/lemon-x-files
+          ref: feat/x-lean-node
+          path: ../lemon-x-files
+      - run: pip install "psycopg[binary]" zstandard
+      - name: Prepare a synthetic overlapping-chunk fixture
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, sys
+          sys.path.insert(0, "../lemon-x-files/packages/x-lean")
+          import chunker, coordinator, db
+          work = pathlib.Path("work"); work.mkdir(exist_ok=True)
+          export = work / "fixture.ndjson"
+          with open(export, "w") as fh:
+              for i in range(120):
+                  fh.write(json.dumps({"name": "D%03d" % i}) + "\n")
+          man = chunker.build_chunks(export, work / "chunks", max_lines=40,
+                                     base_lines=10, batch_lines=30, checker="con-ron")
+          chunker.verify_chunks(man)
+          chunker.write_manifest(man, work / "chunks.json")
+          con = db.connect("$DB_DSN")
+          nodes = json.loads('${{ inputs.node_matrix }}')
+          coordinator.make_plan(con, "preview", "$GOAL_SHA", 64, nodes,
+                                chunker.chunk_units(man))
+          con.close()
+          print("chunks:", len(man["chunks"]), "nodes:", len(nodes))
+          PY
+      - name: Run five/ten non-conflicting runners in one job
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess, sys
+          sys.path.insert(0, "../lemon-x-files/packages/x-lean")
+          import coordinator, db, runner, chunker
+          nodes = json.loads('${{ inputs.node_matrix }}')
+          man = chunker.read_manifest("work/chunks.json")
+          con = db.connect("$DB_DSN")
+          cas = runner.FileCAS("work/cas")
+          xlean = "../lemon-x-files/packages/x-lean"
+          # Both checkers run on the same claimed packet, then commit once:
+          # the first commit marks the range done, so a second claim would be empty.
+          cmd = ("%s %s/checker_executor.py --manifest work/chunks.json "
+                 "--checkers con-leche,con-ron --checker-cmd 'python3 scripts/fake_checker.py'"
+                 % (sys.executable, xlean))
+          rounds = 0
+          while rounds < 200:
+              progress = False
+              for node in nodes:
+                  packet_path = "packet.json"
+                  claimed = subprocess.run(
+                      [sys.executable, xlean + "/coordinator.py", "--db", "$DB_DSN",
+                       "claim", "--plan-id", "preview", "--node", node,
+                       "--out", packet_path], capture_output=True, text=True, check=True)
+                  if not json.loads(claimed.stdout)["claimed"]:
+                      continue
+                  progress = True
+                  res = subprocess.run(
+                      [sys.executable, xlean + "/runner.py", "--db", "$DB_DSN", "run",
+                       "--packet", packet_path, "--executor", cmd,
+                       "--cas-dir", "work/cas"], capture_output=True, text=True)
+                  if res.returncode not in (0, 75):
+                      raise SystemExit(res.stdout + res.stderr)
+              if not progress:
+                  break
+              rounds += 1
+          rep = coordinator.report(con, "preview")
+          print(json.dumps(rep))
+          assert rep["wasted_work"] == 0 and rep["pending"] == 0
+          con.close()
+          PY
+
+  prepare:
+    if: ${{ !inputs.dry_run }}
+    runs-on: self-hosted
+    timeout-minutes: 600
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gibsunas/lemon-x-files
+          ref: feat/x-lean-node
+          path: ../lemon-x-files
+      - run: pip install "psycopg[binary]" zstandard
+      - name: Verify goal hashes, unpack export, build overlapping chunks, create plan
+        run: |
+          python3 scripts/prepare.py --db "$DB_DSN" --work /mnt/gln-export \
+            --plan-id "gln-${{ github.run_id }}" \
+            --nodes '${{ inputs.node_matrix }}' \
+            --goal-sha "$(shasum -a 256 goal.json | cut -d' ' -f1)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunks-manifest
+          path: |
+            /mnt/gln-export/chunks.json
+            /mnt/gln-export/chunk_units.json
+            goal.json
+
+  round:
+    if: ${{ !inputs.dry_run }}
+    needs: prepare
+    runs-on: self-hosted
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ${{ fromJSON(inputs.node_matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gibsunas/lemon-x-files
+          ref: feat/x-lean-node
+          path: ../lemon-x-files
+      - uses: actions/download-artifact@v4
+        with:
+          name: chunks-manifest
+          path: manifest
+      - run: pip install "psycopg[binary]"
+      - name: Install pinned Lean v4.37.0-rc2 checkers (con-leche, con-ron)
+        run: echo "Preinstalled on self-hosted image at leanprover/lean4:v4.37.0-rc2"
+      - name: Claim, check and commit until no ranges remain for this node
+        env:
+          XLEAN_CRASH_AT: ${{ inputs.crash_inject && 'after_spill' || '' }}
+          IS_LAST: ${{ matrix.node == 'r9' || matrix.node == 'r4' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          sys.path.insert(0, "../lemon-x-files/packages/x-lean")
+          import coordinator, db, runner
+          node = "${{ matrix.node }}"
+          plan = "gln-${{ github.run_id }}"
+          con = db.connect("$DB_DSN")
+          xlean = "../lemon-x-files/packages/x-lean"
+          crash = os.environ["XLEAN_CRASH_AT"] if os.environ.get("IS_LAST") == "true" else None
+          while True:
+              coordinator.release_expired(con, plan, lease_seconds=900)
+              packet_path = "packet.json"
+              claimed = subprocess.run(
+                  [sys.executable, xlean + "/coordinator.py", "--db", "$DB_DSN",
+                   "claim", "--plan-id", plan, "--node", node, "--out", packet_path],
+                  capture_output=True, text=True, check=True)
+              if not json.loads(claimed.stdout)["claimed"]:
+                  break
+              cmd = ("%s %s/checker_executor.py --manifest manifest/chunks.json "
+                     "--checkers con-leche,con-ron" % (sys.executable, xlean))
+              args = [sys.executable, xlean + "/runner.py", "--db", "$DB_DSN",
+                      "run", "--packet", packet_path, "--executor", cmd,
+                      "--cas-dir", "/mnt/gln-export/cas"]
+              if crash:
+                  args += ["--crash-at", crash]
+                  crash = None  # inject once, then let CAS/lease recovery finish
+              proc = subprocess.run(args, capture_output=True, text=True)
+              if proc.returncode not in (0, 75):
+                  raise SystemExit(proc.stdout + proc.stderr)
+          con.close()
+          PY
+
+  verify:
+    if: ${{ !inputs.dry_run }}
+    needs: round
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gibsunas/lemon-x-files
+          ref: feat/x-lean-node
+          path: ../lemon-x-files
+      - uses: actions/download-artifact@v4
+        with:
+          name: chunks-manifest
+          path: manifest
+      - run: pip install "psycopg[binary]"
+      - name: Assert full coverage and zero wasted work
+        run: python3 scripts/verify.py --db "$DB_DSN" --plan-id "gln-${{ github.run_id }}"

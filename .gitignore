@@ -1,0 +1,6 @@
+work/
+manifest/
+packet.json
+*.db
+*.db-shm
+*.db-wal

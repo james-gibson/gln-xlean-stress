@@ -1,0 +1,47 @@
+{
+  "name": "gln-xlean-stress",
+  "source": {
+    "repo": "constantterm/gln",
+    "commit": "2e2c0bfdd88ec0fd0bc137d3b503558aeb2d7474",
+    "lean": "v4.34.1",
+    "mathlib": "v4.34.1",
+    "lean_files": 129496,
+    "lean_lines": 18164373
+  },
+  "goal_page": "https://math.mit.edu/~drew/gln/",
+  "challenge": {
+    "file": "Challenge.lean",
+    "sha256": "7192667d9446d5714487fb3907e57df3184e74b949f0810ab0477fc7f0b54e1d",
+    "comparator_json_sha256": "ed38cb3f4b485b1110c11b77529d609d00f75b31283bc1e75ced2452e8e7b18e",
+    "theorems": 3858,
+    "results_theorems": 29,
+    "permitted_axioms": ["propext", "Classical.choice", "Quot.sound"]
+  },
+  "solution_export": {
+    "url": "https://math.mit.edu/~drew/gln/exports/Results-solution.ndjson.zst",
+    "compressed_sha256": "257599ce1ff67123c6f83d8e811325f8a4a8e78fc0b979e37ea6f631adcb9594",
+    "uncompressed_sha256": "c3072ccce91fe4e6e9cd4019a5508ec39d721cca6058f24f0f20f2fb586dc5c7",
+    "compressed_bytes_hint": 12200000000,
+    "uncompressed_bytes_hint": 99700000000,
+    "lines": 1714615667,
+    "declarations": 2314919
+  },
+  "checkers": {
+    "toolchain": "leanprover/lean4:v4.37.0-rc2",
+    "binaries": ["con-leche", "con-ron"],
+    "con_ron_probe": {
+      "accepted_lines": 1071000000,
+      "accepted_declarations": 1598150,
+      "declined_lines": 1285000000,
+      "reason": "declined: arena: expr constructor at capacity"
+    },
+    "max_lines": 900000000,
+    "base_lines": 80000000,
+    "batch_lines": 800000000
+  },
+  "xlean": {
+    "repo": "gibsunas/lemon-x-files",
+    "ref": "feat/x-lean-node",
+    "shard_count": 64
+  }
+}
