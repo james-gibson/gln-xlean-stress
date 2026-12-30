@@ -16,6 +16,7 @@ sys.path.insert(0, str(XLEAN))
 import chunker  # noqa: E402
 import coordinator  # noqa: E402
 import db  # noqa: E402
+import mirror_store  # noqa: E402
 
 
 def sha256_file(path):
@@ -60,14 +61,26 @@ def main():
     p.add_argument("--base-lines", type=int)
     p.add_argument("--batch-lines", type=int)
     p.add_argument("--goal-sha", default=None)
+    p.add_argument("--synthetic", action="store_true",
+                   help="dev-only: generate a small fixture instead of the upstream export")
     args = p.parse_args()
 
     goal = json.loads(pathlib.Path(args.goal).read_text())
     goal_sha = args.goal_sha or sha256_file(args.goal)
     work = pathlib.Path(args.work)
     work.mkdir(parents=True, exist_ok=True)
-    raw = ensure_export(goal, work)
-    cfg = goal["checkers"]
+    if args.synthetic:
+        raw = work / "Results-solution.ndjson"
+        if not raw.is_file():
+            with open(raw, "w", encoding="utf-8") as fh:
+                for i in range(120):
+                    fh.write(json.dumps({"name": "D%03d" % i}) + "\n")
+        goal["solution_export"]["uncompressed_sha256"] = sha256_file(raw)
+        cfg = dict(goal["checkers"], max_lines=40, base_lines=10, batch_lines=30)
+    else:
+        # Default: real pinned upstream export, both sha256s verified.
+        raw = ensure_export(goal, work)
+        cfg = goal["checkers"]
     man = chunker.build_chunks(
         raw, work / "chunks",
         max_lines=args.max_lines or cfg["max_lines"],
@@ -78,16 +91,23 @@ def main():
     chunker.verify_chunks(man)
     chunker.write_manifest(man, work / "chunks.json")
     (work / "chunk_units.json").write_text(json.dumps(chunker.chunk_units(man), indent=2))
+    by_chunk = {c["batch_frame"]: c["chunk_id"] for c in man["chunks"]}
+    index_rows = []
+    for e in man["frames"]["entries"]:
+        index_rows.append(dict(e, chunk_id=by_chunk.get(e["key"]),
+                               size=e.get("compressed_size"), path=man["frames"]["path"]))
     con = db.connect(args.db)
     try:
+        mirror_store.record_cache_index(con, goal_sha, index_rows)
         out = coordinator.make_plan(con, args.plan_id, goal_sha,
                                     goal["xlean"]["shard_count"],
                                     args.nodes.split(","), chunker.chunk_units(man))
     finally:
         con.close()
-    print(json.dumps({"goal_sha": goal_sha, "chunks": len(man["chunks"]),
+    print(json.dumps({"goal_sha": goal_sha, "upstream": not args.synthetic,
+                      "chunks": len(man["chunks"]),
                       "lines_per_chunk": [c["lines"] for c in man["chunks"]],
-                      "plan": out}, indent=2))
+                      "frames": man["frames"], "plan": out}, indent=2))
 
 
 if __name__ == "__main__":

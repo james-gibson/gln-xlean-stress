@@ -14,6 +14,13 @@ Goal-shared, trust-separated stress test for x-lean against the enormous
 - **Coverage is a union:** counted by declaration hash from the export, never
   summed across overlapping chunks. Both `con-leche` and `con-ron` must cover
   all 2,314,919 declarations.
+- **Upstream by default:** `scripts/prepare.py` downloads and verifies both
+  sha256s of MIT's `Results-solution.ndjson.zst` before frame-indexing; the
+  synthetic fixture is opt-in (`--synthetic`) for dev only. Independent zstd
+  frames (shared base + disjoint batches) are pre-indexed by module/chunk in
+  `cache_index`; `coordinator.py download-plan` + `prefetch.py` fetch only the
+  missing byte ranges per runner over HTTP Range or local seek, verifying both
+  compressed frame and uncompressed slice hashes.
 - **Lossless:** Postgres `FOR UPDATE SKIP LOCKED` claims, per-unit commits,
   CAS spill before commit, lease recovery, and `wasted_work == 0` enforced.
 - **Scale:** stable virtual shards (`shard_count = 64`) are independent of node
