@@ -10,7 +10,7 @@ ARG ELAN_SHA256=797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl git python3 python3-pip xz-utils zstd \
+      ca-certificates curl git python3 python3-psycopg xz-utils zstd \
       bubblewrap time \
     && rm -rf /var/lib/apt/lists/*
 
@@ -32,8 +32,7 @@ RUN /root/.elan/bin/elan toolchain install leanprover/lean4:v4.36.0 \
          bin="/root/.elan/toolchains/leanprover--lean4---${tc}/bin"; \
          test -x "$bin/con-leche" || exit 1; \
          test -x "$bin/con-ron" || exit 1; \
-       done \
-    && python3 -m pip install --no-cache-dir "psycopg[binary]"
+       done
 
 # Host prerequisites for big exports: vm.max_map_count=16777216,
 # ulimit -n 65536, ulimit -s unlimited, and >=128 GB RAM.
