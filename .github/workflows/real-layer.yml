@@ -37,6 +37,13 @@ jobs:
     if: vars.GLN_SHARED_DB_DSN != ''
     runs-on: self-hosted
     timeout-minutes: 600
+    # Prebuilt Lean v4.36.0 + v4.37.0-rc2 toolchains with con-leche/con-ron.
+    # Host prerequisites: vm.max_map_count=16777216, ulimit -n 65536,
+    # ulimit -s unlimited, >=128 GB RAM, shared storage at /mnt/gln-export.
+    container:
+      image: ghcr.io/${{ github.repository }}/gln-kernels:v4.37.0-rc2
+      volumes:
+        - /mnt/gln-export:/mnt/gln-export
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -44,7 +51,6 @@ jobs:
           repository: gibsunas/lemon-x-files
           ref: feat/x-lean-node
           path: lemon-x-files
-      - run: pip install "psycopg[binary]" zstandard
 
       - name: Verify upstream hashes, index layers, build frame cache and plan
         run: |

@@ -152,6 +152,10 @@ jobs:
       || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
     runs-on: self-hosted
     timeout-minutes: 600
+    container:
+      image: ghcr.io/${{ github.repository }}/gln-kernels:v4.37.0-rc2
+      volumes:
+        - /mnt/gln-export:/mnt/gln-export
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -182,6 +186,10 @@ jobs:
     needs: prepare
     runs-on: self-hosted
     timeout-minutes: 350
+    container:
+      image: ghcr.io/${{ github.repository }}/gln-kernels:v4.37.0-rc2
+      volumes:
+        - /mnt/gln-export:/mnt/gln-export
     strategy:
       fail-fast: false
       matrix:

@@ -117,16 +117,36 @@ def main():
     con = db.connect(args.db)
     try:
         mirror_store.record_cache_index(con, goal_sha, index_rows)
-        out = coordinator.make_plan(con, args.plan_id, goal_sha,
-                                    goal["xlean"]["shard_count"],
-                                    args.nodes.split(","), chunker.chunk_units(man))
+        try:
+            out = coordinator.make_plan(con, args.plan_id, goal_sha,
+                                        goal["xlean"]["shard_count"],
+                                        args.nodes.split(","), chunker.chunk_units(man))
+        except coordinator.Refused as exc:
+            if exc.code != "PLAN_EXISTS":
+                raise
+            # Idempotent prep: the plan is already registered; report its state.
+            out = coordinator.report(con, args.plan_id)
+        indexed = mirror_store.cache_index_entries(con, goal_sha)
     finally:
         con.close()
-    print(json.dumps({"goal_sha": goal_sha, "upstream": not args.synthetic,
-                      "layers": layer_index,
-                      "chunks": len(man["chunks"]),
-                      "lines_per_chunk": [c["lines"] for c in man["chunks"]],
-                      "frames": man["frames"], "plan": out}, indent=2))
+    report = {
+        "goal_sha": goal_sha, "upstream": not args.synthetic,
+        "layers": layer_index,
+        "chunks": [{
+            "chunk_id": c["chunk_id"], "layer": c.get("layer"),
+            "lines": c["lines"], "line_end": c["line_end"],
+            "sha256": c["sha256"], "declarations": len(c["declarations"]),
+            "base_frame": c["base_frame"], "batch_frame": c["batch_frame"],
+        } for c in man["chunks"]],
+        "frames": {"path": man["frames"]["path"],
+                   "sha256": man["frames"]["sha256"],
+                   "size": man["frames"]["size"],
+                   "entries": man["frames"]["entries"]},
+        "cache_index_rows": len(indexed),
+        "plan": out,
+    }
+    (work / "prep-report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

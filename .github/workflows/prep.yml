@@ -1,0 +1,80 @@
+name: gln-prep
+
+# Standalone preparation: download and verify MIT's pinned export once, index
+# its dependency layers, re-encode into independent zstd frames, pre-index the
+# frame byte ranges by module/layer in cache_index, and publish the small
+# manifests + status report. No kernel checks run here, so we know exactly
+# where the upstream cache stands before launching any runner.
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan_id:
+        description: Stable plan id shared with check workflows
+        required: true
+        default: gln-prep
+      work:
+        description: Shared storage path on the self-hosted runner
+        required: true
+        default: /mnt/gln-export
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gln-prep
+  cancel-in-progress: false
+
+env:
+  XLEAN_HOME: ${{ github.workspace }}/lemon-x-files
+  DB_DSN: ${{ vars.GLN_SHARED_DB_DSN }}
+
+jobs:
+  prepare:
+    if: vars.GLN_SHARED_DB_DSN != ''
+    runs-on: self-hosted
+    timeout-minutes: 600
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gibsunas/lemon-x-files
+          ref: feat/x-lean-node
+          path: lemon-x-files
+      - run: pip install "psycopg[binary]" zstandard
+
+      - name: Prepare upstream export, layer index, frames and plan
+        run: |
+          python3 scripts/prepare.py \
+            --db "$DB_DSN" \
+            --work "${{ inputs.work }}" \
+            --plan-id "${{ inputs.plan_id }}" \
+            --nodes r0 \
+            --goal-sha "$(sha256sum goal.json | cut -d' ' -f1)" \
+            > prepare.out
+          python3 - <<'PY'
+          import json
+          r = json.loads(open("${{ inputs.work }}/prep-report.json").read())
+          print("goal_sha:", r["goal_sha"], "upstream:", r["upstream"])
+          print("total_lines:", r["layers"]["total_lines"],
+                "total_declarations:", r["layers"]["total_declarations"])
+          for l in r["layers"]["layers"]:
+              print("  layer %-8s end_line=%-12d cumulative_decls=%d"
+                    % (l["layer"], l["end_line"], l["cumulative_declarations"]))
+          for c in r["chunks"]:
+              print("  chunk %-12s layer=%-8s lines=%-12d declarations=%d sha256=%s"
+                    % (c["chunk_id"], c["layer"], c["lines"],
+                       c["declarations"], c["sha256"][:16]))
+          print("frames:", r["frames"]["path"], "sha256:", r["frames"]["sha256"],
+                "size:", r["frames"]["size"], "indexed:", r["cache_index_rows"])
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prep-manifests
+          path: |
+            ${{ inputs.work }}/chunks.json
+            ${{ inputs.work }}/layers.json
+            ${{ inputs.work }}/chunk_units.json
+            ${{ inputs.work }}/prep-report.json
+            goal.json

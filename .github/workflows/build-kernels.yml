@@ -1,0 +1,35 @@
+name: build-kernels
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - docker/kernels.Dockerfile
+      - .github/workflows/build-kernels.yml
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/kernels.Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}/gln-kernels:v4.37.0-rc2
+            ghcr.io/${{ github.repository }}/gln-kernels:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
